@@ -119,9 +119,22 @@ class LivePreviewMixin:
     def toggle_live_preview(self):
         self._init_live_controls()
         if self._live_requested or self.live_engine is not None:
+            self.remember_live_preview(False)
             self.disable_live_preview()
         else:
+            self.remember_live_preview(True)
             self.enable_live_preview()
+
+    def remember_live_preview(self, on):
+        """Keep the user's choice for the next launch. Only a deliberate on/off click calls this."""
+        settings = getattr(self, 'connection_settings', None)
+        if settings is None or settings.get('midiPreviewOn') == on:
+            return
+        settings['midiPreviewOn'] = on
+        try:
+            self.save_connections()
+        except (OSError, ValueError):
+            pass
 
     def disable_live_preview(self, quiet=False):
         self._init_live_controls()

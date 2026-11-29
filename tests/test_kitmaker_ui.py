@@ -164,7 +164,38 @@ class KeepSkipUndoTests(Base):
         self.assertIn('KITS_001_008', self.app.km_ui.program.cget('text'))
         self.assertIn('1/8', self.app.km_ui.program.cget('text'))
         self.assertIn('K001', self.app.km_ui.recent.cget('text'))
-        self.assertIn('1 kept', self.app.km_ui.counter.cget('text'))
+        self.assertEqual(self.app.km_ui.stats['saved'].cget('text'), '1')
+
+    def test_a_stale_copy_does_not_wipe_out_history_added_on_disk_meanwhile(self):
+        import json
+        path = self.app.km.library.root / 'seen.json'
+        path.write_text(json.dumps(['from-another-run']), encoding='utf-8')   # e.g. an import, or a second app window
+        self.press('n')
+        saved = set(json.loads(path.read_text(encoding='utf-8')))
+        self.assertIn('from-another-run', saved)
+        self.assertIn(self.app.km.history[-1][1]['id'], saved)
+        self.press('u')                                                     # undo still takes its own id back out
+        saved = set(json.loads(path.read_text(encoding='utf-8')))
+        self.assertIn('from-another-run', saved)
+        self.assertNotIn(self.app.km.cand['id'], saved)
+
+    def test_the_tally_counts_saved_skipped_left_and_kits_on_drive(self):
+        km, stats = self.app.km, self.app.km_ui.stats
+        text = lambda key: stats[key].cget('text')
+        total = km.total
+        self.assertGreater(km.on_drive, 0)
+        self.assertEqual((text('saved'), text('skipped'), text('left')), ('0', '0', f'{total:,}'))
+        self.assertEqual(text('on_drive'), f'{km.on_drive:,}')
+        self.press('y')
+        self.press('n')
+        self.press('n')
+        self.assertEqual((text('saved'), text('skipped'), text('left')), ('1', '2', f'{total - 3:,}'))
+        self.press('u')                                                   # undo a skip: it is not skipped any more
+        self.assertEqual((text('saved'), text('skipped'), text('left')), ('1', '1', f'{total - 2:,}'))
+        self.press('u')
+        self.press('u')                                                   # undo the keep as well
+        self.assertEqual((text('saved'), text('skipped'), text('left')), ('0', '0', f'{total:,}'))
+        self.assertEqual(text('on_drive'), f'{km.on_drive:,}')
 
     def test_the_end_of_the_queue_is_handled_and_keys_do_nothing_then(self):
         for _ in range(len(self.app.km.order)):

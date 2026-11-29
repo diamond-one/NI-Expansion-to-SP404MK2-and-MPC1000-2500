@@ -389,9 +389,11 @@ class StudioWorkflow:
 
     def toggle_live_preview(self):
         if self._live_requested and not getattr(self, '_live_audio_only', False):
+            self.remember_live_preview(False)
             self.disable_live_preview(quiet=True)
             self.set_status('MIDI preview off. Mouse and keyboard still audition sounds.')
         else:
+            self.remember_live_preview(True)
             self.enable_live_preview(audio_only=False)
 
     def flash_pad(self, index):

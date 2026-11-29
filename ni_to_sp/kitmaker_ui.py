@@ -40,6 +40,17 @@ def describe_control(key):
     return f"{'CC' if kind == 'cc' else 'Note'} {number}{where}"
 
 
+# the tally shown top right: (key, caption)
+STATS = (('saved', 'SAVED'), ('skipped', 'SKIPPED'), ('left', 'TO REVIEW'), ('on_drive', 'KITS ON DRIVE'))
+
+
+def km_counts(km, kept):
+    """Saved = kits in your library. Skipped = every kit you have heard and not kept (the seen list holds both).
+    To review = still queued, this one included. On drive = distinct kits found in your NI expansions."""
+    return {'saved': kept, 'skipped': max(0, len(km.seen) - kept),
+            'left': max(0, km.total - km.pos) if km.pool_ready else 0, 'on_drive': km.on_drive}
+
+
 def default_folder():
     return Path(os.environ.get('NI_KITMAKER_DIR') or Path.home() / 'Documents' / 'NI Kit Maker')
 
@@ -50,7 +61,7 @@ def build_page(app, page):
     app.km = SimpleNamespace(started=False, library=None, sounds=None, order=[], pos=0, cand=None, selected=0,
                              seen=set(), history=[], cache={}, avoid={}, seed=0, tag='', filling=False,
                              swapping=False, events=queue.Queue(), cancel=threading.Event(), last_played=None,
-                             pool_ready=False, total=0, exporting=False, live_key=None, live_session=None, sounding_until=0)
+                             pool_ready=False, total=0, on_drive=0, unseen=set(), exporting=False, live_key=None, live_session=None, sounding_until=0)
     page.grid_columnconfigure(0, weight=1)
     page.grid_rowconfigure(1, weight=1)
 
@@ -65,8 +76,14 @@ def build_page(app, page):
     ui.detail = ctk.CTkLabel(oled, text='', font=T.font(11, mono=True), text_color=('#A9AFB6', '#A9AFB6'),
         fg_color=T.OLED, corner_radius=0, padx=14, anchor='w', height=18)
     ui.detail.pack(anchor='w', pady=(0, 7))
-    ui.counter = T.label(strip, '', 13, T.MUTED, anchor='e', justify='right')
-    ui.counter.grid(row=0, column=1, sticky='e', padx=(12, 4))
+    stats = ctk.CTkFrame(strip, fg_color='transparent')       # the running tally: what you kept, skipped, still have to hear
+    stats.grid(row=0, column=1, sticky='e', padx=(12, 0))
+    ui.stats = {}
+    for column, (key, caption) in enumerate(STATS):
+        number = T.label(stats, '0', 22, T.INK, True, True, anchor='e')
+        number.grid(row=0, column=column, sticky='e', padx=(14, 0))
+        T.label(stats, caption, 10, T.MUTED, anchor='e').grid(row=1, column=column, sticky='e', padx=(14, 0))
+        ui.stats[key] = number
     # shown for a couple of seconds after Keep: the proof that the kit was saved, and where
     ui.saved = ctk.CTkLabel(strip, text='', font=T.font(15, True), text_color=SAVED_INK, fg_color=SAVED, corner_radius=3,
                             padx=16, height=46, justify='left')
@@ -170,9 +187,13 @@ class KitMakerMixin:
             return set()
 
     def km_save_seen(self):
+        """Merge with what is on disk before writing: a second copy of the app, or an import, may have added to the list
+        since this one loaded it, and overwriting would lose that history. Only an Undo removes an id."""
         import json
+        km = self.km
+        km.seen = (km.seen | self.km_load_seen()) - km.unseen
         try:
-            (self.km.library.root / 'seen.json').write_text(json.dumps(sorted(self.km.seen)), encoding='utf-8')
+            (km.library.root / 'seen.json').write_text(json.dumps(sorted(km.seen)), encoding='utf-8')
         except OSError:
             pass
 
@@ -218,6 +239,18 @@ class KitMakerMixin:
             self.set_status('Could not save the MIDI controls: ' + str(exc))
         self.km_midi_refresh()
 
+    def km_midi_turn_on(self):
+        self.remember_live_preview(True)
+        self.enable_live_preview()
+
+    def km_midi_autostart(self):
+        """Once per launch, bring MIDI preview back if it was on last time, so the taught pads work straight away."""
+        if getattr(self, '_km_autostarted', False) or not self.connection_settings.get('midiPreviewOn'):
+            return
+        self._km_autostarted = True
+        if self.connection_settings.get('midiInputName') and not getattr(self, '_live_requested', False):
+            self.enable_live_preview()
+
     def km_midi_ready(self):
         return bool(self.midi_controller is not None and self.midi_controller.connected)
 
@@ -262,7 +295,7 @@ class KitMakerMixin:
             self._km_midi_rows[action] = (value, learn, clear)
         bottom = ctk.CTkFrame(window, fg_color='transparent')
         bottom.grid(row=3, column=0, sticky='ew', padx=18)
-        self._km_midi_on = T.button(self, bottom, 'Turn on MIDI preview', self.enable_live_preview, primary=True, width=190)
+        self._km_midi_on = T.button(self, bottom, 'Turn on MIDI preview', self.km_midi_turn_on, primary=True, width=190)
         self._km_midi_on.pack(side='left')
         self._km_midi_clear_all = T.button(self, bottom, 'Clear all', lambda: self.km_set_controls({}), width=96)
         self._km_midi_clear_all.pack(side='left', padx=8)
@@ -356,9 +389,11 @@ class KitMakerMixin:
 
     def _km_on_pool(self, order, total):
         self.km.order, self.km.total, self.km.pos, self.km.pool_ready = order, len(order), 0, True
+        self.km.on_drive = total
         self.km_status(f'{len(order)} kits ready to review. Press Space to hear one.' if order
                        else 'No more kits to review. Everything has been kept or skipped.')
         self.km_advance(0)
+        self.km_midi_autostart()
 
     def _km_on_prepared(self, cand_id, prepared, tag):
         cand = self.km.cand
@@ -491,8 +526,8 @@ class KitMakerMixin:
             if km.tag:
                 parts.append(km.tag)
             ui.detail.configure(text=' · '.join(parts))
-        ui.counter.configure(text=(f"Kit {km.pos + 1} of {km.total}\n" if cand is not None else '') +
-                             f"{kept} kept")
+        for key, value in km_counts(km, kept).items():
+            ui.stats[key].configure(text=f'{value:,}')
         ui.program.configure(text=(f"Program {kitpack.program_name(first, first + 7)}\n{in_program}/8 kits" if kept else
                                    'Keep a kit to start your first program (8 kits each).'))
         ui.recent.configure(text='\n'.join(f"{m['id']}  {m['tag'] or '—'}  ·  {m['source']['pack']}"
@@ -585,6 +620,7 @@ class KitMakerMixin:
             self.km_status(f'Could not keep this kit: {exc}')
             return
         km.seen.add(cand['id'])
+        km.unseen.discard(cand['id'])
         km.history.append(('keep', cand, manifest['number']))
         self.km_save_seen()
         count = len(km.library.kits())
@@ -629,6 +665,7 @@ class KitMakerMixin:
         if cand is None:
             return
         km.seen.add(cand['id'])
+        km.unseen.discard(cand['id'])
         km.history.append(('skip', cand, None))
         self.km_save_seen()
         self.km_advance()
@@ -651,6 +688,7 @@ class KitMakerMixin:
                 self.km_status(str(exc))
                 return
         km.seen.discard(cand['id'])
+        km.unseen.add(cand['id'])
         self.km_save_seen()
         km.pos -= 1
         km.cand, km.selected, km.tag = cand, 0, ''

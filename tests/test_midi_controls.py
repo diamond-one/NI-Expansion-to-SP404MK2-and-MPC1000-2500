@@ -232,6 +232,29 @@ class TabTests(Base):
         port = self.connect()
         self.assertEqual(self.app.midi_controller.controls, {'keep': 'note:*:60'})
 
+    def saved(self):
+        return json.loads((self.app.data_dir / 'connections.json').read_text(encoding='utf-8'))
+
+    def test_turning_midi_preview_on_or_off_is_remembered_for_the_next_launch(self):
+        self.app.toggle_live_preview()                                 # a deliberate on
+        self.assertIs(self.saved()['midiPreviewOn'], True)
+        self.assertTrue(wait(self.app, lambda: self.app.midi_controller is not None and not self.app._live_connecting))
+        self.app.toggle_live_preview()                                 # a deliberate off
+        self.assertIs(self.saved()['midiPreviewOn'], False)
+
+    def test_midi_preview_comes_back_on_its_own_when_it_was_on_last_time(self):
+        self.app.connection_settings['midiPreviewOn'] = True
+        self.app.km_midi_autostart()
+        self.assertTrue(wait(self.app, lambda: self.app.midi_controller is not None and not self.app._live_connecting))
+        self.assertTrue(self.app.midi_controller.connected)
+
+    def test_it_stays_off_when_it_was_off_or_no_input_is_chosen(self):
+        self.app.km_midi_autostart()                                   # never turned on
+        self.assertFalse(self.app._live_requested)
+        self.app.connection_settings.update(midiPreviewOn=True, midiInputName='')
+        self.app.km_midi_autostart()                                   # nothing to connect to
+        self.assertFalse(self.app._live_requested)
+
     def test_describe(self):
         self.assertEqual(kmui.describe_control('note:*:49'), 'Note 49')
         self.assertEqual(kmui.describe_control('cc:3:20'), 'CC 20 · channel 3')
