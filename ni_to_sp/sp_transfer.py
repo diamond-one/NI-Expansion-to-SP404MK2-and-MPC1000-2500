@@ -85,7 +85,7 @@ def discover_cli(configured=None):
         roots.insert(0, Path(sys._MEIPASS))
     for root in roots:
         for directory in ("", "tools", "bin", "resources", "_internal/tools", "_internal/bin"):
-            for filename in ("sp404.exe", "sp404"):
+            for filename in (("sp404.exe", "sp404") if os.name == "nt" else ("sp404",)):
                 found = candidate(root / directory / filename)
                 if found:
                     return found
